@@ -11,16 +11,13 @@ laptop and everything you did at home is already there.
 
 ## Log in (once per PC)
 
-- **Username**: your GitHub username.
-- **Password**: a GitHub token. [Make one here](https://github.com/settings/tokens/new?scopes=repo&description=Isaac%20Sync)
-  (tick `repo`, set an expiry, press *Generate*, copy it). Use the same one on every PC.
-- **Game**: point it at `isaac-ng.exe`.
+Type a **username** and **password**. First time ever? Press **Create account**. On your other PCs,
+log in with the same username and password. Then point it at `isaac-ng.exe`.
 
 ## How it works
 
 Open **Isaac Sync** instead of Isaac. It downloads any saves another PC changed, starts the game,
-and when you close Isaac it uploads your progress to a private repo on your account
-(`isaac-saves`). If two PCs both changed a save, the newer one wins and the older copy is kept in
+and when you close Isaac it uploads your progress. If two PCs both changed a save, the newer one wins and the older copy is kept in
 `%APPDATA%\IsaacSync\backups`.
 
-The token is stored encrypted for your Windows user (DPAPI) and only ever sent to GitHub.
+Your password is stored encrypted for your Windows user (DPAPI). Online, only a salted hash of it is kept.

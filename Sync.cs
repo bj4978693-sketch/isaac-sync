@@ -7,22 +7,22 @@ using System.Text.Json.Nodes;
 
 namespace IsaacSync;
 
-/// <summary>Settings for this PC: %APPDATA%\IsaacSync\config.json. The token is encrypted for this Windows user.</summary>
+/// <summary>Settings for this PC: %APPDATA%\IsaacSync\config.json. The password is encrypted for this Windows user.</summary>
 public class Config
 {
     public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IsaacSync");
     static readonly string FilePath = Path.Combine(Dir, "config.json");
 
     public string User { get; set; } = "";
-    public string TokenProtected { get; set; } = "";
+    public string PasswordProtected { get; set; } = "";
     public string GameExe { get; set; } = "";
     /// <summary>Git blob sha of each file as of the last sync ("folder/name" -> sha).</summary>
     public Dictionary<string, string> Synced { get; set; } = new();
 
-    public string Token
+    public string Password
     {
-        get => TokenProtected == "" ? "" : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(TokenProtected), null, DataProtectionScope.CurrentUser));
-        set => TokenProtected = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+        get => PasswordProtected == "" ? "" : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(PasswordProtected), null, DataProtectionScope.CurrentUser));
+        set => PasswordProtected = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
     }
 
     public static Config Load()
@@ -38,10 +38,11 @@ public class Config
     }
 }
 
-/// <summary>Keeps Isaac's save files in a private GitHub repo (owner/isaac-saves) in step across PCs.</summary>
+/// <summary>Keeps Isaac's save files in step across PCs. Everyone's saves live in one private GitHub repo,
+/// each account under users/&lt;name&gt;/, reached with a token that can only touch that repo (Secret.Token).</summary>
 public class Sync
 {
-    public const string Repo = "isaac-saves";
+    public static string Repo = "bj4978693-sketch/isaac-saves";
     readonly HttpClient http = new() { BaseAddress = new Uri("https://api.github.com/") };
     readonly Config cfg;
     readonly Action<string> status;
@@ -59,7 +60,7 @@ public class Sync
         this.status = status;
         http.DefaultRequestHeaders.UserAgent.ParseAdd("IsaacSync");
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cfg.Token);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Secret.Token);
     }
 
     static bool IsSave(string name) => name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase);
@@ -78,27 +79,43 @@ public class Sync
         return JsonNode.Parse(await r.Content.ReadAsStringAsync());
     }
 
-    /// <summary>Checks the token belongs to the username, and makes the private saves repo on first use.</summary>
-    public async Task Login()
+    public static bool ValidName(string u) => System.Text.RegularExpressions.Regex.IsMatch(u, "^[A-Za-z0-9_-]{3,20}$");
+
+    string Account => $"repos/{Repo}/contents/users/{cfg.User.ToLowerInvariant()}/account.json";
+
+    static string Hash(string password, byte[] salt) =>
+        Convert.ToBase64String(Rfc2898DeriveBytes.Pbkdf2(password, salt, 200_000, HashAlgorithmName.SHA256, 32));
+
+    /// <summary>Logs in, or makes the account first. Passwords are never stored in the repo, only a salted PBKDF2 hash.</summary>
+    public async Task Login(bool create)
     {
-        var me = await Get("user") ?? throw new Exception("GitHub didn't accept that token.");
-        var login = me["login"]!.GetValue<string>();
-        if (!login.Equals(cfg.User, StringComparison.OrdinalIgnoreCase))
-            throw new Exception($"That token belongs to {login}, not {cfg.User}.");
-        cfg.User = login;
-        if (await Get($"repos/{login}/{Repo}") == null)
+        if (!ValidName(cfg.User)) throw new Exception("Username: 3-20 letters, numbers, - or _.");
+        if (cfg.Password.Length < 4) throw new Exception("Password: at least 4 characters.");
+        var existing = await Get(Account);
+        if (create)
         {
-            var r = await http.PostAsync("user/repos", Json(new JsonObject { ["name"] = Repo, ["private"] = true, ["auto_init"] = true,
-                ["description"] = "Binding of Isaac saves, kept in sync by Isaac Sync" }));
-            if (!r.IsSuccessStatusCode) throw new Exception("Couldn't create the private saves repo: " + await r.Content.ReadAsStringAsync());
+            if (existing != null) throw new Exception("That username is taken. Pick another, or log in.");
+            var salt = RandomNumberGenerator.GetBytes(16);
+            var acct = new JsonObject { ["salt"] = Convert.ToBase64String(salt), ["hash"] = Hash(cfg.Password, salt) };
+            var r = await http.PutAsync(Account, Json(new JsonObject { ["message"] = $"new account {cfg.User}",
+                ["content"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(acct.ToJsonString())) }));
+            if (!r.IsSuccessStatusCode) throw new Exception($"Couldn't create the account ({(int)r.StatusCode}).");
+            return;
         }
+        if (existing == null) throw new Exception("No account with that username. Press Create account.");
+        var stored = JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(existing["content"]!.GetValue<string>().Replace("\n", ""))))!;
+        var hash = Hash(cfg.Password, Convert.FromBase64String(stored["salt"]!.GetValue<string>()));
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(hash), Encoding.ASCII.GetBytes(stored["hash"]!.GetValue<string>())))
+            throw new Exception("Wrong password.");
     }
+
+    string Dir(string path) => $"users/{cfg.User.ToLowerInvariant()}/{path}";
 
     static StringContent Json(JsonNode n) => new(n.ToJsonString(), Encoding.UTF8, "application/json");
 
     async Task<Dictionary<string, string>> Remote(string folder)
     {
-        var list = await Get($"repos/{cfg.User}/{Repo}/contents/{folder}") as JsonArray;
+        var list = await Get($"repos/{Repo}/contents/{Dir(folder)}") as JsonArray;
         return (list ?? new JsonArray()).Where(f => f!["type"]!.GetValue<string>() == "file")
             .ToDictionary(f => f!["name"]!.GetValue<string>(), f => f!["sha"]!.GetValue<string>());
     }
@@ -130,7 +147,7 @@ public class Sync
                 bool localChanged = localSha != null && localSha != last;
                 // only ours changed, or both changed and ours is newer: keep ours, Upload sends it later
                 if (localChanged && (last == sha || !await RemoteIsNewer(key, local))) continue;
-                var data = await Get($"repos/{cfg.User}/{Repo}/contents/{folder}/{name}");
+                var data = await Get($"repos/{Repo}/contents/{Dir(folder)}/{name}");
                 var bytes = Convert.FromBase64String(data!["content"]!.GetValue<string>().Replace("\n", ""));
                 Directory.CreateDirectory(path);
                 if (File.Exists(local)) Backup(local);
@@ -144,7 +161,7 @@ public class Sync
 
     async Task<bool> RemoteIsNewer(string key, string local)
     {
-        var commits = await Get($"repos/{cfg.User}/{Repo}/commits?path={Uri.EscapeDataString(key)}&per_page=1") as JsonArray;
+        var commits = await Get($"repos/{Repo}/commits?path={Uri.EscapeDataString(Dir(key))}&per_page=1") as JsonArray;
         var date = commits?.FirstOrDefault()?["commit"]?["committer"]?["date"]?.GetValue<DateTime>();
         return date == null || date.Value.ToUniversalTime() > File.GetLastWriteTimeUtc(local);
     }
@@ -169,7 +186,7 @@ public class Sync
                     ["content"] = Convert.ToBase64String(bytes),
                 };
                 if (rsha != null) body["sha"] = rsha;
-                var r = await http.PutAsync($"repos/{cfg.User}/{Repo}/contents/{folder}/{name}", Json(body));
+                var r = await http.PutAsync($"repos/{Repo}/contents/{Dir(folder)}/{name}", Json(body));
                 if (!r.IsSuccessStatusCode) throw new Exception($"Upload of {name} failed: {(int)r.StatusCode}");
                 cfg.Synced[$"{folder}/{name}"] = sha;
             }

@@ -57,12 +57,12 @@ class SyncForm : Form
 {
     readonly Config cfg = Config.Load();
     readonly Label status = new() { Dock = DockStyle.Top, Height = 40, TextAlign = ContentAlignment.MiddleCenter };
-    readonly TextBox user = new() { PlaceholderText = "GitHub username", Width = 300 };
-    readonly TextBox token = new() { PlaceholderText = "Password (GitHub token)", Width = 300, UseSystemPasswordChar = true };
+    readonly TextBox user = new() { PlaceholderText = "Username", Width = 300 };
+    readonly TextBox password = new() { PlaceholderText = "Password", Width = 300, UseSystemPasswordChar = true };
     readonly TextBox game = new() { PlaceholderText = "Path to isaac-ng.exe", Width = 230 };
     readonly Button browse = new() { Text = "Browse...", Width = 66 };
     readonly Button go = new() { Text = "Log in and play", Width = 300, Height = 34 };
-    readonly LinkLabel help = new() { Text = "How do I get a token?", AutoSize = true };
+    readonly Button create = new() { Text = "Create account", Width = 300, Height = 28 };
 
     public SyncForm()
     {
@@ -75,7 +75,7 @@ class SyncForm : Form
         var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(18, 4, 18, 8) };
         var row = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty };
         row.Controls.AddRange(new Control[] { game, browse });
-        flow.Controls.AddRange(new Control[] { user, token, row, go, help });
+        flow.Controls.AddRange(new Control[] { user, password, row, go, create });
         Controls.Add(flow);
         Controls.Add(status);
         user.Text = cfg.User;
@@ -85,11 +85,10 @@ class SyncForm : Form
             using var d = new OpenFileDialog { Filter = "Isaac (isaac-ng.exe)|isaac-ng.exe", Title = "Find isaac-ng.exe" };
             if (d.ShowDialog() == DialogResult.OK) game.Text = d.FileName;
         };
-        help.Click += (_, _) => Process.Start(new ProcessStartInfo(
-            "https://github.com/settings/tokens/new?scopes=repo&description=Isaac%20Sync") { UseShellExecute = true });
-        go.Click += async (_, _) => await Run(true);
-        status.Text = cfg.TokenProtected == "" ? "Log in once on each PC." : "Syncing...";
-        Shown += async (_, _) => { if (cfg.TokenProtected != "" && File.Exists(cfg.GameExe)) await Run(false); };
+        go.Click += async (_, _) => await Run(true, false);
+        create.Click += async (_, _) => await Run(true, true);
+        status.Text = cfg.PasswordProtected == "" ? "Log in once on each PC (or create an account)." : "Syncing...";
+        Shown += async (_, _) => { if (cfg.PasswordProtected != "" && File.Exists(cfg.GameExe)) await Run(false, false); };
     }
 
     static string Guess()
@@ -98,17 +97,17 @@ class SyncForm : Form
         return File.Exists(steam) ? steam : "";
     }
 
-    async Task Run(bool fromLogin)
+    async Task Run(bool fromLogin, bool createAccount)
     {
         if (fromLogin)
         {
-            if (user.Text.Trim() == "" || (token.Text == "" && cfg.TokenProtected == "") || !File.Exists(game.Text))
+            if (user.Text.Trim() == "" || password.Text == "" || !File.Exists(game.Text))
             {
                 status.Text = "Fill in your username, password and where isaac-ng.exe is.";
                 return;
             }
             cfg.User = user.Text.Trim();
-            if (token.Text != "") cfg.Token = token.Text;
+            cfg.Password = password.Text;
             cfg.GameExe = game.Text;
         }
         Controls[0].Enabled = false;
@@ -116,7 +115,7 @@ class SyncForm : Form
         {
             var sync = new Sync(cfg, s => status.Text = s);
             status.Text = "Logging in...";
-            await sync.Login();
+            await sync.Login(createAccount);
             cfg.Save();
             if (Sync.GameRunning) { status.Text = "Close Isaac first, then open Isaac Sync again."; return; }
             await sync.Download();

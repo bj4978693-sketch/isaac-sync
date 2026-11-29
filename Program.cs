@@ -118,7 +118,10 @@ class SyncForm : Form
             await sync.Login(createAccount);
             cfg.Save();
             if (Sync.GameRunning) { status.Text = "Close Isaac first, then open Isaac Sync again."; return; }
+            var session = await sync.LastSession();
+            status.Text = session == null ? "No saved session yet - starting fresh." : $"Loading data from your session at {session}...";
             await sync.Download();
+            await Task.Delay(2500); // long enough to read which session is loading
             status.Text = "Playing... your saves upload when you close Isaac.";
             WindowState = FormWindowState.Minimized;
             var p = Process.Start(new ProcessStartInfo(cfg.GameExe) { WorkingDirectory = Path.GetDirectoryName(cfg.GameExe), UseShellExecute = true });

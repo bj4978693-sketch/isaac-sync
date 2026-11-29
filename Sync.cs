@@ -16,8 +16,6 @@ public class Config
     public string User { get; set; } = "";
     public string PasswordProtected { get; set; } = "";
     public string GameExe { get; set; } = "";
-    /// <summary>Git blob sha of each file as of the last sync ("folder/name" -> sha).</summary>
-    public Dictionary<string, string> Synced { get; set; } = new();
 
     public string Password
     {
@@ -129,41 +127,34 @@ public class Sync
         return target;
     }
 
-    /// <summary>Before playing: take every save another PC changed since this one last synced.
-    /// If both changed, the newer one wins and the other is backed up.</summary>
+    /// <summary>When and where this account last played, e.g. "2:41 PM on 30 Nov (DESKTOP-3SQL5TE)"; null if never.</summary>
+    public async Task<string?> LastSession()
+    {
+        var commits = await Get($"repos/{Repo}/commits?path={Uri.EscapeDataString(Dir("").TrimEnd('/'))}&per_page=1") as JsonArray;
+        var c = commits?.FirstOrDefault()?["commit"];
+        if (c == null) return null;
+        var when = c["committer"]!["date"]!.GetValue<DateTime>().ToLocalTime();
+        var pc = c["message"]!.GetValue<string>().Split(':')[0];
+        return $"{when:h:mm tt} on {when:d MMM} ({pc})";
+    }
+
+    /// <summary>Before playing: the cloud holds the latest session, so every save that differs from it is
+    /// replaced (the local copy is backed up first). Every slot on every PC ends up the same.</summary>
     public async Task Download()
     {
         foreach (var (folder, path) in Folders)
         {
-            status($"Checking {folder} saves...");
             foreach (var (name, sha) in await Remote(folder))
             {
-                if (!IsSave(name)) continue;
                 var local = Path.Combine(path, name);
-                var key = $"{folder}/{name}";
-                var localSha = File.Exists(local) ? BlobSha(File.ReadAllBytes(local)) : null;
-                if (localSha == sha) { cfg.Synced[key] = sha; continue; }
-                cfg.Synced.TryGetValue(key, out var last);
-                bool localChanged = localSha != null && localSha != last;
-                // only ours changed, or both changed and ours is newer: keep ours, Upload sends it later
-                if (localChanged && (last == sha || !await RemoteIsNewer(key, local))) continue;
+                if (!IsSave(name) || (File.Exists(local) && BlobSha(File.ReadAllBytes(local)) == sha)) continue;
                 var data = await Get($"repos/{Repo}/contents/{Dir(folder)}/{name}");
                 var bytes = Convert.FromBase64String(data!["content"]!.GetValue<string>().Replace("\n", ""));
                 Directory.CreateDirectory(path);
                 if (File.Exists(local)) Backup(local);
                 File.WriteAllBytes(local, bytes);
-                cfg.Synced[key] = sha;
-                status($"Got newer {name}");
             }
         }
-        cfg.Save();
-    }
-
-    async Task<bool> RemoteIsNewer(string key, string local)
-    {
-        var commits = await Get($"repos/{Repo}/commits?path={Uri.EscapeDataString(Dir(key))}&per_page=1") as JsonArray;
-        var date = commits?.FirstOrDefault()?["commit"]?["committer"]?["date"]?.GetValue<DateTime>();
-        return date == null || date.Value.ToUniversalTime() > File.GetLastWriteTimeUtc(local);
     }
 
     /// <summary>After playing: upload every save that changed on this PC.</summary>
@@ -179,7 +170,7 @@ public class Sync
                 var name = Path.GetFileName(file);
                 var bytes = File.ReadAllBytes(file);
                 var sha = BlobSha(bytes);
-                if (remote.TryGetValue(name, out var rsha) && rsha == sha) { cfg.Synced[$"{folder}/{name}"] = sha; continue; }
+                if (remote.TryGetValue(name, out var rsha) && rsha == sha) continue;
                 var body = new JsonObject
                 {
                     ["message"] = $"{Environment.MachineName}: {folder}/{name}",
@@ -188,7 +179,6 @@ public class Sync
                 if (rsha != null) body["sha"] = rsha;
                 var r = await http.PutAsync($"repos/{Repo}/contents/{Dir(folder)}/{name}", Json(body));
                 if (!r.IsSuccessStatusCode) throw new Exception($"Upload of {name} failed: {(int)r.StatusCode}");
-                cfg.Synced[$"{folder}/{name}"] = sha;
             }
         }
         cfg.Save();

@@ -88,7 +88,11 @@ class SyncForm : Form
         go.Click += async (_, _) => await Run(true, false);
         create.Click += async (_, _) => await Run(true, true);
         status.Text = cfg.PasswordProtected == "" ? "Log in once on each PC (or create an account)." : "Syncing...";
-        Shown += async (_, _) => { if (cfg.PasswordProtected != "" && File.Exists(cfg.GameExe)) await Run(false, false); };
+        Shown += async (_, _) =>
+        {
+            if (await Updater.Update(s => status.Text = s)) { Close(); return; }
+            if (cfg.PasswordProtected != "" && File.Exists(cfg.GameExe)) await Run(false, false);
+        };
     }
 
     static string Guess()

@@ -143,11 +143,11 @@ impl App {
         let mut s = self.shared.lock().unwrap();
         s.logged_in = true;
         let t = |h: i64| (chrono::Utc::now() - chrono::Duration::hours(h)).to_rfc3339();
-        let slot = |n, items: &[u16], a| sync::SlotChange { slot: n, new_items: items.to_vec(), new_achievements: a };
+        let slot = |n, items: &[u16], a, run| sync::SlotChange { slot: n, new_items: items.to_vec(), new_achievements: a, run_saved: run };
         s.sessions = vec![
-            Session { time: t(2), pc: "2026-SL3ARM-104".into(), minutes: 41, slots: vec![slot(1, &[118, 182, 245, 331], 2)] },
-            Session { time: t(26), pc: "DESKTOP-3SQL5TE".into(), minutes: 73, slots: vec![slot(1, &[1, 12, 114], 1), slot(3, &[4], 0)] },
-            Session { time: t(50), pc: "DESKTOP-3SQL5TE".into(), minutes: 12, slots: vec![slot(1, &[], 0)] },
+            Session { time: t(2), pc: "2026-SL3ARM-104".into(), minutes: 41, slots: vec![slot(1, &[118, 182, 245, 331], 2, true)] },
+            Session { time: t(26), pc: "DESKTOP-3SQL5TE".into(), minutes: 73, slots: vec![slot(1, &[1, 12, 114], 1, false), slot(3, &[4], 0, true)] },
+            Session { time: t(50), pc: "DESKTOP-3SQL5TE".into(), minutes: 12, slots: vec![slot(1, &[], 0, false)] },
         ];
     }
 
@@ -200,7 +200,17 @@ impl App {
             let exe = std::path::Path::new(&cfg.game_exe);
             std::process::Command::new(exe).current_dir(exe.parent().unwrap()).spawn().map_err(|e| format!("Couldn't start Isaac: {e}"))?;
             std::thread::sleep(std::time::Duration::from_secs(6));
-            while game_running() { std::thread::sleep(std::time::Duration::from_secs(2)); }
+            // upload every 2 minutes while playing, so a crash or power cut loses at most that much
+            let mut last_upload = std::time::Instant::now();
+            while game_running() {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if last_upload.elapsed().as_secs() >= 120 {
+                    last_upload = std::time::Instant::now();
+                    if c.upload(&|_| {}).map(|n| n > 0).unwrap_or(false) {
+                        say(format!("Playing - progress saved at {}", chrono::Local::now().format("%-I:%M %p")));
+                    }
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(1500)); // let Isaac finish writing
             c.upload(say)?;
             let session = Session {
@@ -386,6 +396,7 @@ impl App {
                         let ach: u32 = s.slots.iter().map(|c| c.new_achievements).sum();
                         if items > 0 { pill(ui, &format!("+{items} items"), Color32::from_rgb(48, 209, 88)); }
                         if ach > 0 { pill(ui, &format!("+{ach} achievements"), Color32::from_rgb(255, 159, 10)); }
+                        for c in s.slots.iter().filter(|c| c.run_saved) { pill(ui, &format!("Slot {} run in progress", c.slot), Color32::from_rgb(191, 90, 242)); }
                     });
                     let names: Vec<String> = s.slots.iter().flat_map(|c| c.new_items.iter().map(|&i| sync::item_name(i))).collect();
                     if !names.is_empty() { ui.label(RichText::new(names.join(" · ")).color(p.sub)); }
@@ -414,7 +425,12 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(when(&s.time)).size(16.0).strong().color(p.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(if open { "▼" } else { "▶" }).color(p.sub));
+                            // drawn, not a font glyph: the built-in font has no down-pointing triangle
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            let c = r.center();
+                            let pts = if open { vec![c + Vec2::new(-4.0, -2.0), c + Vec2::new(4.0, -2.0), c + Vec2::new(0.0, 3.0)] }
+                                      else { vec![c + Vec2::new(-2.0, -4.0), c + Vec2::new(3.0, 0.0), c + Vec2::new(-2.0, 4.0)] };
+                            ui.painter().add(egui::Shape::convex_polygon(pts, p.sub, Stroke::NONE));
                             ui.label(RichText::new(format!("{} min", s.minutes)).color(p.sub));
                         });
                     });
@@ -424,6 +440,7 @@ impl App {
                             let mut t = format!("Slot {}", c.slot);
                             if !c.new_items.is_empty() { t += &format!(" · +{} items", c.new_items.len()); }
                             if c.new_achievements > 0 { t += &format!(" · +{} 🏆", c.new_achievements); }
+                            if c.run_saved { t += " · run in progress"; }
                             pill(ui, &t, p.sub);
                         }
                     });

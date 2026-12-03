@@ -33,6 +33,9 @@ pub struct SlotChange {
     pub slot: u8,
     pub new_items: Vec<u16>,
     pub new_achievements: u32,
+    /// a run was saved in this slot and is waiting to be continued
+    #[serde(default)]
+    pub run_saved: bool,
 }
 
 pub struct Client {
@@ -209,21 +212,26 @@ pub fn progress(d: &[u8]) -> Option<(Vec<bool>, Vec<bool>)> {
 }
 
 /// Save slots as they are now: slot number -> file bytes (the onlinefix folder is what this Isaac uses).
-pub fn snapshot() -> HashMap<u8, Vec<u8>> {
+/// Save slots as they are now: slot -> (progress file, saved-run file; empty if no run is saved).
+pub fn snapshot() -> HashMap<u8, (Vec<u8>, Vec<u8>)> {
     let (_, path) = folders().remove(0);
-    (1..=3u8).filter_map(|s| std::fs::read(path.join(format!("rep+persistentgamedata{s}.dat"))).ok().map(|b| (s, b))).collect()
+    (1..=3u8).filter_map(|s| {
+        let persist = std::fs::read(path.join(format!("rep+persistentgamedata{s}.dat"))).ok()?;
+        Some((s, (persist, std::fs::read(path.join(format!("rep+gamestate{s}.dat"))).unwrap_or_default())))
+    }).collect()
 }
 
-pub fn changes(before: &HashMap<u8, Vec<u8>>, after: &HashMap<u8, Vec<u8>>) -> Vec<SlotChange> {
+pub fn changes(before: &HashMap<u8, (Vec<u8>, Vec<u8>)>, after: &HashMap<u8, (Vec<u8>, Vec<u8>)>) -> Vec<SlotChange> {
     let mut out = vec![];
-    for (slot, now) in after {
+    for (slot, (now, run)) in after {
         let Some((ach1, items1)) = progress(now) else { continue };
-        let (ach0, items0) = before.get(slot).and_then(|b| progress(b)).unwrap_or_default();
+        let (ach0, items0) = before.get(slot).and_then(|b| progress(&b.0)).unwrap_or_default();
         let was = |v: &Vec<bool>, i: usize| v.get(i).copied().unwrap_or(false);
         let new_items: Vec<u16> = (1..items1.len()).filter(|&i| items1[i] && !was(&items0, i)).map(|i| i as u16).collect();
         let new_achievements = (1..ach1.len()).filter(|&i| ach1[i] && !was(&ach0, i)).count() as u32;
-        if !new_items.is_empty() || new_achievements > 0 || before.get(slot) != Some(now) {
-            out.push(SlotChange { slot: *slot, new_items, new_achievements });
+        let touched = before.get(slot).map(|b| (&b.0, &b.1)) != Some((now, run));
+        if !new_items.is_empty() || new_achievements > 0 || touched {
+            out.push(SlotChange { slot: *slot, new_items, new_achievements, run_saved: !run.is_empty() });
         }
     }
     out.sort_by_key(|c| c.slot);
@@ -248,6 +256,37 @@ mod tests {
         // same inputs give the same 32-byte PBKDF2-SHA256 as .NET's Rfc2898DeriveBytes.Pbkdf2 (checked by the 1.x test account)
         assert_eq!(hash("hunter22", &[0u8; 16]), "cKJqY/kuNPjRfzLvUd/vAl7TxtB3U1ocNh1Z+HVgk6o=");
     }
+    /// a fake save with 5 achievements and 5 items, the given ones set
+    fn save(ach: &[usize], items: &[usize]) -> Vec<u8> {
+        let mut d = b"ISAACNGSAVE09R  ".to_vec();
+        d.resize(0x14, 0);
+        for (i, len) in [1usize, 4, 4, 1, 1, 1, 1, 4, 4, 1].iter().enumerate() {
+            let n = 5usize;
+            d.extend([0u8; 8]);
+            d.extend((n as u32).to_le_bytes());
+            let start = d.len();
+            d.resize(start + n * len, 0);
+            let set = if i == 0 { ach } else if i == 3 { items } else { &[] };
+            for &k in set { d[start + k] = 1; }
+        }
+        d.resize(d.len() + 4, 0);
+        d
+    }
+
+    #[test]
+    fn session_changes() {
+        let before = HashMap::from([(1u8, (save(&[1], &[1]), vec![]))]);
+        let after = HashMap::from([(1u8, (save(&[1, 2], &[1, 3]), vec![7u8]))]);
+        let c = changes(&before, &after);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].new_items, vec![3]);
+        assert_eq!(c[0].new_achievements, 1);
+        assert!(c[0].run_saved);
+        // nothing changed, no run: slot not listed
+        let same = HashMap::from([(1u8, (save(&[1], &[1]), vec![]))]);
+        assert!(changes(&same, &same).is_empty());
+    }
+
     #[test]
     fn names() { assert_eq!(item_name(1), "Sad Onion"); assert_eq!(item_name(9999), "Item #9999"); }
 }
@@ -266,7 +305,7 @@ mod live {
         c.login("hunter22", false).unwrap();
         assert!(c.sessions().unwrap().is_empty());
         c.add_session(Session { time: "2026-12-02T09:00:00Z".into(), pc: "TEST".into(), minutes: 5,
-                                slots: vec![SlotChange { slot: 1, new_items: vec![1, 118], new_achievements: 1 }] }).unwrap();
+                                slots: vec![SlotChange { slot: 1, new_items: vec![1, 118], new_achievements: 1, run_saved: true }] }).unwrap();
         let s = c.sessions().unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].slots[0].new_items, vec![1, 118]);

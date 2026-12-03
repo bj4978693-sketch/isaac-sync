@@ -7,4 +7,9 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/SUBSYSTEM:WINDOWS");
     #[cfg(windows)]
     println!("cargo:rustc-link-arg-bins=/ENTRY:mainCRTStartup");
+    // never ask for admin (school laptops): without this, Windows may treat an exe named "...Setup" as an installer
+    #[cfg(windows)]
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    #[cfg(windows)]
+    println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:level='asInvoker'");
 }

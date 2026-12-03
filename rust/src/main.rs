@@ -35,7 +35,7 @@ fn install(self_exe: &std::path::Path) {
     let dir = folder.join("Isaac Sync");
     let exe = dir.join("IsaacSync.exe");
     if std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(self_exe, &exe)).is_err() {
-        rfd::MessageDialog::new().set_title("Isaac Sync").set_description("Couldn't install there. Try another folder.").show();
+        rfd::MessageDialog::new().set_title("Isaac Sync").set_description("Couldn't install there (it may need admin). Pick a folder inside your own user folder, like Documents.").show();
         return;
     }
     // desktop + start menu shortcuts, the same way Windows' own scripts make them

@@ -82,7 +82,7 @@ fn game_running() -> bool {
 // ---------------------------------------------------------------- app state
 
 #[derive(PartialEq, Clone, Copy)]
-enum Page { Play, Sessions, Account }
+enum Page { Play, Sessions, Saves, Account }
 
 #[derive(Default)]
 struct Shared {
@@ -114,7 +114,7 @@ impl App {
         if demo {
             // ISAACSYNC_DEMO=play|sessions|account: example data, offline, for screenshots
             let mut app = app;
-            app.page = match std::env::var("ISAACSYNC_DEMO").as_deref() { Ok("sessions") => Page::Sessions, Ok("account") => Page::Account, _ => Page::Play };
+            app.page = match std::env::var("ISAACSYNC_DEMO").as_deref() { Ok("sessions") => Page::Sessions, Ok("saves") => Page::Saves, Ok("account") => Page::Account, _ => Page::Play };
             if app.cfg.user.is_empty() { app.cfg.user = "bj".into(); }
             app.fill_demo();
             return app;
@@ -186,7 +186,8 @@ impl App {
         self.start(ctx, move |say| {
             if !std::path::Path::new(&cfg.game_exe).exists() { return Err("Choose where isaac-ng.exe is on the Account page first.".into()); }
             if game_running() { return Err("Isaac is already open. Close it, then press Play.".into()); }
-            let c = Client::new(&cfg.user);
+            let mut c = Client::new(&cfg.user);
+            c.skip = cfg.skip.clone();
             let last = c.sessions()?.into_iter().next();
             say(match &last {
                 Some(s) => format!("Loading data from your session at {} ({})...", when(&s.time), s.pc),
@@ -269,6 +270,18 @@ fn card(ui: &mut egui::Ui, p: &Pal, add: impl FnOnce(&mut egui::Ui)) {
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::none().fill(color.gamma_multiply(0.16)).rounding(10.0).inner_margin(egui::Margin::symmetric(8.0, 3.0))
         .show(ui, |ui| { ui.label(RichText::new(text).color(color).size(12.0)); });
+}
+
+/// macOS-style toggle; true when flipped this frame
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(40.0, 24.0), Sense::click());
+    if resp.clicked() { *on = !*on; }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let off = if ui.visuals().dark_mode { Color32::from_rgb(72, 72, 74) } else { Color32::from_rgb(220, 220, 224) };
+    ui.painter().rect_filled(r, 12.0, Color32::from_rgb(48, 209, 88).lerp_to_gamma(off, 1.0 - t));
+    let x = egui::lerp(r.left() + 12.0..=r.right() - 12.0, t);
+    ui.painter().circle_filled(egui::pos2(x, r.center().y), 10.0, Color32::WHITE);
+    resp.clicked()
 }
 
 fn big_button(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) -> bool {
@@ -358,7 +371,7 @@ impl App {
         let side = egui::Rect::from_min_max(full.min + Vec2::new(10.0, 50.0), egui::pos2(full.min.x + 200.0, full.max.y - 10.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(side), |ui| {
             ui.label(RichText::new(self.cfg.user.to_uppercase()).size(11.0).color(p.sub));
-            for (page, icon, name) in [(Page::Play, "▶", "Play"), (Page::Sessions, "🕘", "Sessions"), (Page::Account, "👤", "Account")] {
+            for (page, icon, name) in [(Page::Play, "▶", "Play"), (Page::Sessions, "🕘", "Sessions"), (Page::Saves, "💾", "Save files"), (Page::Account, "👤", "Account")] {
                 let sel = self.page == page;
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
                 if sel { ui.painter().rect_filled(r, 7.0, ACCENT); } else if resp.hovered() { ui.painter().rect_filled(r, 7.0, p.line); }
@@ -374,6 +387,7 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.page {
                 Page::Play => self.play_page(ui, ctx, p),
                 Page::Sessions => self.sessions_page(ui, p),
+                Page::Saves => self.saves_page(ui, p),
                 Page::Account => self.account_page(ui, p),
             });
         });
@@ -454,6 +468,37 @@ impl App {
                 }).response.interact(Sense::click());
             if resp.clicked() { self.open_session = if open { None } else { Some(i) }; }
             ui.add_space(2.0);
+        }
+    }
+
+    fn saves_page(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        ui.label(RichText::new("Save files").size(26.0).strong().color(p.text));
+        ui.label(RichText::new("Choose what syncs for each save slot on this PC. Off means this PC keeps its own copy.").color(p.sub));
+        ui.add_space(8.0);
+        for slot in 1..=3 {
+            card(ui, p, |ui| {
+                ui.label(RichText::new(format!("Save file {slot}")).size(17.0).strong().color(p.text));
+                ui.add_space(4.0);
+                for (part, name, what) in [("progress", "Progress", "Achievements, items found, stats and unlocks"),
+                                           ("run", "Run in progress", "The run you can continue from the menu")] {
+                    let key = format!("{part}{slot}");
+                    let mut on = !self.cfg.skip.contains(&key);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(name).color(p.text));
+                            ui.label(RichText::new(what).size(12.0).color(p.sub));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if switch(ui, &mut on) {
+                                self.cfg.skip.retain(|k| *k != key);
+                                if !on { self.cfg.skip.push(key.clone()); }
+                                self.cfg.save();
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(6.0);
         }
     }
 

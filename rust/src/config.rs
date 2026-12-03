@@ -16,6 +16,9 @@ pub struct Config {
     pub password_protected: String,
     #[serde(default)]
     pub game_exe: String,
+    /// parts this PC doesn't sync, e.g. "run2" or "progress1" (see sync::part_of)
+    #[serde(default)]
+    pub skip: Vec<String>,
 }
 
 impl Config {

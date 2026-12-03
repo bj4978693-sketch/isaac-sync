@@ -40,7 +40,18 @@ pub struct SlotChange {
 
 pub struct Client {
     pub user: String,
+    /// parts not synced on this PC ("progress1", "run3", ...)
+    pub skip: Vec<String>,
     agent: ureq::Agent,
+}
+
+/// Which part of which save slot a file is: "progress1" for (rep+)persistentgamedata1.dat,
+/// "run1" for (rep+)gamestate1.dat. Anything else isn't a slot file.
+pub fn part_of(name: &str) -> Option<String> {
+    let base = name.trim_start_matches("rep+").strip_suffix(".dat")?;
+    let (kind, slot) = if let Some(n) = base.strip_prefix("persistentgamedata") { ("progress", n) }
+                       else if let Some(n) = base.strip_prefix("gamestate") { ("run", n) } else { return None };
+    (slot.len() == 1 && slot.chars().all(|c| c.is_ascii_digit())).then(|| format!("{kind}{slot}"))
 }
 
 type R<T> = Result<T, String>;
@@ -69,8 +80,10 @@ pub fn pc_name() -> String { std::env::var("COMPUTERNAME").unwrap_or_else(|_| "P
 impl Client {
     pub fn new(user: &str) -> Self {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60)).user_agent("IsaacSync").build();
-        Client { user: user.to_lowercase(), agent }
+        Client { user: user.to_lowercase(), skip: vec![], agent }
     }
+
+    fn skipped(&self, name: &str) -> bool { part_of(name).map(|p| self.skip.contains(&p)).unwrap_or(false) }
 
     fn url(&self, path: &str) -> String { format!("https://api.github.com/repos/{REPO}/{path}") }
     fn dir(&self, p: &str) -> String { format!("users/{}/{}", self.user, p) }
@@ -135,7 +148,7 @@ impl Client {
             status(format!("Checking {folder} saves..."));
             for (name, sha) in self.remote(folder)? {
                 let local = path.join(&name);
-                if !name.ends_with(".dat") || std::fs::read(&local).map(|b| blob_sha(&b) == sha).unwrap_or(false) { continue; }
+                if !name.ends_with(".dat") || self.skipped(&name) || std::fs::read(&local).map(|b| blob_sha(&b) == sha).unwrap_or(false) { continue; }
                 let (bytes, _) = self.file(&format!("{}/{}", self.dir(folder), name))?.ok_or("file vanished")?;
                 std::fs::create_dir_all(&path).map_err(err)?;
                 if local.exists() { backup(&local)?; }
@@ -155,7 +168,7 @@ impl Client {
             let remote = self.remote(folder)?;
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if !name.ends_with(".dat") { continue; }
+                if !name.ends_with(".dat") || self.skipped(&name) { continue; }
                 let bytes = std::fs::read(e.path()).map_err(err)?;
                 let rsha = remote.get(&name);
                 if rsha.map(|s| *s == blob_sha(&bytes)).unwrap_or(false) { continue; }
@@ -285,6 +298,16 @@ mod tests {
         // nothing changed, no run: slot not listed
         let same = HashMap::from([(1u8, (save(&[1], &[1]), vec![]))]);
         assert!(changes(&same, &same).is_empty());
+    }
+
+    #[test]
+    fn parts() {
+        assert_eq!(part_of("rep+persistentgamedata2.dat").as_deref(), Some("progress2"));
+        assert_eq!(part_of("gamestate3.dat").as_deref(), Some("run3"));
+        assert_eq!(part_of("rep+rerunstate1.dat"), None);
+        let mut c = Client::new("x");
+        c.skip = vec!["run2".into()];
+        assert!(c.skipped("rep+gamestate2.dat") && !c.skipped("rep+gamestate1.dat") && !c.skipped("rep+persistentgamedata2.dat"));
     }
 
     #[test]
